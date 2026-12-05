@@ -44,6 +44,9 @@ cd /opt/vnxChooseApple_bot && python run_sheets_cleanup.py   # предпрос�
 cd /opt/vnxChooseApple_bot && python run_sheets_cleanup.py --apply
 cd /opt/vnxChooseApple_bot && python run_image_audit.py      # предпросмотр image_link
 cd /opt/vnxChooseApple_bot && python run_image_audit.py --apply
+cd /opt/vnxChooseApple_bot && python run_markup_repair.py    # пересчёт цен по текущей наценке
+cd /opt/vnxChooseApple_bot && python run_markup_repair.py --apply
+cd /opt/vnxChooseApple_bot && python run_navigator_check.py  # почему нет кнопок в канале
 ```
 
 Для записи в таблицу сервис-аккаунт должен иметь права **Редактор** на файле
@@ -53,6 +56,21 @@ cd /opt/vnxChooseApple_bot && python run_image_audit.py --apply
 Правильный сервис-аккаунт для этого проекта — `sheets-access-bot@vnxchooseapple`.
 У каждого проекта свой аккаунт, чужие (например `vnxvpn-service`) использовать нельзя.
 Смена ключа: `python run_set_credentials.py /путь/к/ключу.json`.
+
+## Наценка
+
+| Что | Наценка |
+|---|---|
+| Наушники и звук (AirPods, Beats, HomePod) | **+2000 ₽** на диапазоне 10 000–25 000 |
+| Техника с памятью (iPhone, iPad, Mac) | лестница: <30k +2000, <40k +3000, <80k +4000, <100k +5000, <140k +6000, <200k +7000, дальше +8000 |
+| Прочие аксессуары (чехлы, кабели, AirTag, Watch) | +20% |
+
+Правила — `services/price_parser.py`, функции `calculate_markup*`.
+
+Правка правила действует только на те позиции, которые поставщик пришлёт
+заново. Остальные остаются со старой ценой в таблице, поэтому после
+изменения наценки нужен пересчёт: `python run_markup_repair.py`
+(закупочная цена лежит в столбце `purchase_price`).
 
 ## Новая модель Apple
 

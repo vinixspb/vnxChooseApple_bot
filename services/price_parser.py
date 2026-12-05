@@ -149,11 +149,48 @@ def calculate_markup_accessory(price: int | float) -> int:
     return round(float(price) * 1.20)
 
 
+# ── Наушники и звук ──────────────────────────────────────────────────────────
+# У парсера нет колонки памяти для AirPods, поэтому они попадали в общее
+# правило аксессуаров: +20%. На AirPods за 20 000 это +4 000 вместо +2 000 —
+# вдвое больше, чем надо, и расхождение видно любому покупателю, который
+# сверяет нашу цену с ценой поставщика.
+#
+# Наценка на звук фиксированная: 2 000 ₽ на всём ходовом диапазоне.
+# Правило записано явно, а не выведено из общей лестницы: лестница — про
+# телефоны, и если её ступени однажды поменяются, наушники не должны
+# уехать вместе с ними.
+_AUDIO_RE = re.compile(r"airpods?|beats|homepod|наушник", re.IGNORECASE)
+
+AUDIO_FLAT_MARKUP = 2_000
+AUDIO_FLAT_FROM   = 10_000
+AUDIO_FLAT_TO     = 25_000
+
+
+def is_audio(item: Dict) -> bool:
+    """Наушники, колонка — всё, к чему применяется фиксированная наценка."""
+    text = f"{item.get('item_group_id', '')} {item.get('title', '')}"
+    return bool(_AUDIO_RE.search(text))
+
+
+def calculate_markup_audio(price: int | float) -> int:
+    """
+    Звук: +2 000 на диапазоне 10 000–25 000, где лежат все наши AirPods.
+
+    Вне диапазона возвращаемся к лестнице: AirPods Max дороже 25 000,
+    и держать на них ту же двушку, что на AirPods 4, оснований нет.
+    """
+    p = float(price)
+    if AUDIO_FLAT_FROM <= p <= AUDIO_FLAT_TO:
+        return int(p) + AUDIO_FLAT_MARKUP
+    return calculate_markup(p)
+
+
 def apply_markup(items: List[Dict]) -> List[Dict]:
     """
     Applies markup to all items.
     - Saves raw price as purchase_price (→ column M in Sheets).
-    - Phones → tiered markup; accessories (memory='-') → +20%.
+    - Звук → фиксированные 2 000; техника → лестница; остальные
+      аксессуары (чехлы, кабели, AirTag) → +20%.
     """
     import copy
     result = []
@@ -162,7 +199,9 @@ def apply_markup(items: List[Dict]) -> List[Dict]:
         try:
             raw = int(ic["price"])
             ic["purchase_price"] = str(raw)
-            if ic.get("memory", "-") == "-":
+            if is_audio(ic):
+                ic["price"] = str(calculate_markup_audio(raw))
+            elif ic.get("memory", "-") == "-":
                 ic["price"] = str(calculate_markup_accessory(raw))
             else:
                 ic["price"] = str(calculate_markup(raw))

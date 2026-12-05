@@ -1189,7 +1189,23 @@ async def publish_price(bot: Bot, items: List[Dict], source: str = "") -> bool:
         await channel_manager.delete_messages(bot, PRICE_CHANNEL_ID, [old_summary])
 
     # Навигатор знает ID разделов, поэтому идёт после них
-    nav_id = await _publish_navigator(bot, slots, manifest.get("nav_id"))
+    nav_previous = manifest.get("nav_id")
+
+    # Он должен быть последним постом канала: под прайсом, а не над ним.
+    # Если его ID меньше ID последнего поста прайса, значит прайс в прошлый
+    # раз пересоздавали, а навигатор правили на месте — и он всплыл наверх.
+    # Telegram не переставляет сообщения, порядок задаётся временем
+    # отправки, поэтому опустить его вниз можно только отправив заново.
+    last_price_id = max((s["id"] for s in slots if s.get("id")), default=0)
+    if nav_previous and nav_previous < last_price_id:
+        logger.info(
+            f"navigator: пост {nav_previous} оказался выше прайса "
+            f"(последний пост {last_price_id}) — отправляем заново"
+        )
+        await channel_manager.delete_messages(bot, PRICE_CHANNEL_ID, [nav_previous])
+        nav_previous = None
+
+    nav_id = await _publish_navigator(bot, slots, nav_previous)
 
     channel_manager.save_manifest(slots, None, nav_id)
 
