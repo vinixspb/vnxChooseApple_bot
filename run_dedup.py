@@ -22,8 +22,9 @@
 а в таблице останутся.
 
 Usage:
-  python run_dedup.py            # предпросмотр
+  python run_dedup.py                        # предпросмотр
   python run_dedup.py --apply
+  python run_dedup.py --explain '17 Pro Max' # сырые строки по названию
 """
 
 import os
@@ -64,15 +65,33 @@ def product_key(row: dict) -> tuple:
             norm(row.get("color")))
 
 
-def is_live(row: dict) -> bool:
-    """Находит ли эту строку синхронизация по id."""
-    want = _make_id(
+def canonical_id(row: dict) -> str:
+    """Какой id построил бы по этой строке сегодняшний парсер."""
+    return _make_id(
         str(row.get("item_group_id", "")),
         str(row.get("memory", "")),
         str(row.get("sim", "")),
         str(row.get("color", "")),
     )
-    return str(row.get("id", "")).strip().upper() == want.upper()
+
+
+def liveness(row: dict) -> int:
+    """
+    Насколько строка «живая» — то есть обновляет ли её синхронизация.
+
+    2 — id совпал с сегодняшней схемой. Такую строку синхронизация находит
+        и правит, сомнений нет.
+    1 — id не совпал, но заполнена закупочная цена. Её пишет только этот
+        бот, старый скрипт на Apps Script такого столбца не знал. Значит
+        строку когда-то трогали отсюда — это свежая ветка, просто схема
+        id с тех пор поменялась ещё раз.
+    0 — ни то, ни другое: строка досталась от старого скрипта.
+    """
+    if str(row.get("id", "")).strip().upper() == canonical_id(row).upper():
+        return 2
+    if "".join(c for c in str(row.get("purchase_price", "")) if c.isdigit()):
+        return 1
+    return 0
 
 
 def _price(row: dict) -> int:
@@ -80,8 +99,46 @@ def _price(row: dict) -> int:
     return int(digits) if digits else 0
 
 
+def _explain(rows_all: list, needle: str) -> int:
+    """Сырые строки по куску названия — чтобы видеть, а не догадываться."""
+    needle = needle.casefold()
+    found = [(n, r) for n, r in rows_all
+             if needle in f"{r.get('item_group_id','')} {r.get('title','')}".casefold()]
+
+    if not found:
+        print(f"Ничего не нашлось по «{needle}».")
+        return 0
+
+    print(f"Строк по «{needle}»: {len(found)}\n")
+    mark = {2: "живая (id совпал)", 1: "живая (есть закупка)", 0: "мёртвая"}
+
+    for n, r in found:
+        same = str(r.get("id", "")).strip().upper() == canonical_id(r).upper()
+        print(f"── строка {n} ─ {mark[liveness(r)]}")
+        print(f"   id в таблице  {r.get('id','')}")
+        if not same:
+            print(f"   id по схеме   {canonical_id(r)}")
+        print(f"   группа        {r.get('item_group_id','')!r}")
+        print(f"   память {r.get('memory','')!r}   SIM {r.get('sim','')!r}   "
+              f"цвет {r.get('color','')!r}   регион {r.get('region','')!r}")
+        print(f"   цена {r.get('price','')}   закупка {r.get('purchase_price','') or '—'}"
+              f"   наличие {r.get('availability','')}")
+        print(f"   ключ товара   {product_key(r)}")
+        print()
+    return 0
+
+
 def main() -> int:
     apply = "--apply" in sys.argv
+
+    explain = None
+    if "--explain" in sys.argv:
+        i = sys.argv.index("--explain")
+        if i + 1 >= len(sys.argv):
+            print("❌ После --explain нужен кусок названия, например:")
+            print("   python run_dedup.py --explain '17 Pro Max'")
+            return 1
+        explain = sys.argv[i + 1]
 
     gc = authorize_gspread()
     if not gc:
@@ -108,37 +165,44 @@ def main() -> int:
 
     groups = defaultdict(list)   # ключ товара → [(номер строки, row)]
     in_stock = 0
+    rows_all = []                # для --explain: вообще всё, включая out of stock
 
     for n, raw in enumerate(all_values[1:], start=2):
         row = {col: (raw[j] if j < len(raw) else "") for j, col in enumerate(header)}
         if not row.get("id"):
             continue
+        rows_all.append((n, row))
         if str(row.get("availability", "")).strip().lower() != "in stock":
             continue
         in_stock += 1
         groups[product_key(row)].append((n, row))
 
-    retire = []     # (номер строки, row) — двойники с живым близнецом
-    orphans = []    # дублей нет, но id не совпадает — обновлять её никто не будет
-    ambiguous = []  # двойники есть, а живой строки среди них нет
+    if explain is not None:
+        return _explain(rows_all, explain)
+
+    retire = []     # (номер строки, row) — двойники, которых перекрывает живая
+    orphans = []    # дублей нет, но строка мёртвая — цену ей не обновят
+    ambiguous = []  # двойники есть, а живой среди них нет
 
     for key, rows in groups.items():
-        live = [(n, r) for n, r in rows if is_live(r)]
-        dead = [(n, r) for n, r in rows if not is_live(r)]
+        best = max(liveness(r) for _, r in rows)
 
         if len(rows) == 1:
-            if dead:
-                orphans.append(dead[0])
+            if best == 0:
+                orphans.append(rows[0])
             continue
 
-        if not live:
+        if best == 0:
             ambiguous.append((key, rows))
             continue
 
-        # Живых больше одной быть не может: у них совпал бы и id.
-        retire.extend(dead)
-        if len(live) > 1:
-            retire.extend(live[1:])
+        # Оставляем одну строку с наибольшим признаком жизни, остальные гасим.
+        kept = False
+        for n, r in sorted(rows, key=lambda p: (-liveness(p[1]), p[0])):
+            if not kept and liveness(r) == best:
+                kept = True
+                continue
+            retire.append((n, r))
 
     print(f"   строк «в наличии»: {in_stock}")
     print(f"   различных товаров: {len(groups)}\n")
@@ -174,22 +238,25 @@ def main() -> int:
     print("=" * 76)
     print(f"  Пометить 'out of stock': {len(retire)} строк")
     print("=" * 76)
-    print(f"\n  {'строка':>7}  {'товар':<30}{'память':>8}{'цвет':>12}"
-          f"{'мёртвая':>10}{'живая':>9}")
+    print(f"\n  {'строка':>7}  {'товар':<28}{'память':>8}{'цвет':>11}"
+          f"{'гасим':>9}{'остаётся':>10}  почему")
 
-    live_by_key = {}
+    kept_price = {}
     for key, rows in groups.items():
-        for n, r in rows:
-            if is_live(r):
-                live_by_key[key] = _price(r)
+        best = max(liveness(r) for _, r in rows)
+        for n, r in sorted(rows, key=lambda p: (-liveness(p[1]), p[0])):
+            if liveness(r) == best:
+                kept_price[key] = _price(r)
                 break
 
+    why = {2: "id совпал", 1: "есть закупка", 0: "—"}
     for n, row in sorted(retire):
         key = product_key(row)
         name = (row.get("item_group_id") or "?").replace("Apple ", "")
-        print(f"  {n:>7}  {name[:29]:<30}{row.get('memory', ''):>8}"
-              f"{str(row.get('color', ''))[:11]:>12}"
-              f"{_price(row):>10}{live_by_key.get(key, 0):>9}")
+        print(f"  {n:>7}  {name[:27]:<28}{row.get('memory', ''):>8}"
+              f"{str(row.get('color', ''))[:10]:>11}"
+              f"{_price(row):>9}{kept_price.get(key, 0):>10}  "
+              f"у неё: {why[liveness(row)]}")
 
     if not apply:
         print("\n🔍 Это ПРЕДПРОСМОТР — в таблицу ничего не записано.")
