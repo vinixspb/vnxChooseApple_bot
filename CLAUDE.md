@@ -46,6 +46,8 @@ cd /opt/vnxChooseApple_bot && python run_image_audit.py      # предпрос�
 cd /opt/vnxChooseApple_bot && python run_image_audit.py --apply
 cd /opt/vnxChooseApple_bot && python run_markup_repair.py    # пересчёт цен по текущей наценке
 cd /opt/vnxChooseApple_bot && python run_markup_repair.py --apply
+cd /opt/vnxChooseApple_bot && python run_dedup.py            # предпросмотр товаров-двойников
+cd /opt/vnxChooseApple_bot && python run_dedup.py --apply
 cd /opt/vnxChooseApple_bot && python run_navigator_check.py  # почему нет кнопок в канале
 ```
 
@@ -56,6 +58,21 @@ cd /opt/vnxChooseApple_bot && python run_navigator_check.py  # почему не
 Правильный сервис-аккаунт для этого проекта — `sheets-access-bot@vnxchooseapple`.
 У каждого проекта свой аккаунт, чужие (например `vnxvpn-service`) использовать нельзя.
 Смена ключа: `python run_set_credentials.py /путь/к/ключу.json`.
+
+## ID товара — трогать нельзя
+
+`_make_id()` в `services/price_parser.py` строит ключ, по которому
+синхронизация находит строку в таблице. Не нашла — **дописывает новую**.
+
+Поэтому любая правка схемы ID раздваивает весь каталог разом: старые
+строки остаются «в наличии» с ценой, замороженной навсегда (их ID больше
+ни с чем не совпадает, обновлять их некому), а рядом появляются новые.
+В канале это две цены на один товар.
+
+Так уже было: раньше в ID входил регион (`...-BLUE-INTERNATIONAL`).
+Разбор и чистка — `python run_dedup.py`.
+
+Если схему всё же надо менять — сначала миграция старых ID, потом код.
 
 ## Наценка
 
