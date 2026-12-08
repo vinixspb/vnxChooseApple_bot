@@ -35,6 +35,7 @@ from collections import defaultdict
 from dotenv import load_dotenv
 load_dotenv()
 
+from handlers.price_watcher import _infer_memory_from_id, _infer_sim_from_id
 from services.price_parser import _make_id
 from services.sheets_manager import authorize_gspread
 
@@ -49,6 +50,37 @@ def col_letter(index: int) -> str:
     return letters
 
 
+# Доля наличия, выше которой чистка останавливается и требует --force.
+_SANITY_SHARE = 0.25
+
+
+def _norm(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def memory_of(row: dict) -> str:
+    """
+    Объём памяти строки.
+
+    Столбцы `memory` и `sim` в таблице у большинства строк ПУСТЫЕ: память
+    и тип SIM живут только внутри `id`. Если строить ключ по столбцам,
+    256GB, 512GB, 1TB и 2TB сливаются в одну позицию, и чистка двойников
+    выкашивает весь модельный ряд, оставив одну строку. Поэтому берём их
+    оттуда же, откуда берёт публикация в канал.
+    """
+    own = str(row.get("memory", "")).strip()
+    if own and own != "-":
+        return own
+    return _infer_memory_from_id(str(row.get("id", "")))
+
+
+def sim_of(row: dict) -> str:
+    own = str(row.get("sim", "")).strip()
+    if own and own != "-":
+        return own
+    return _infer_sim_from_id(str(row.get("id", "")))
+
+
 def product_key(row: dict) -> tuple:
     """
     Что считаем одним и тем же товаром.
@@ -57,12 +89,9 @@ def product_key(row: dict) -> tuple:
     поставщика. Две строки, различающиеся только им, — это одна позиция,
     и как раз их надо свести.
     """
-    def norm(value) -> str:
-        return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
-
-    group = re.sub(r"^apple\s+", "", norm(row.get("item_group_id")))
-    return (group, norm(row.get("memory")), norm(row.get("sim")),
-            norm(row.get("color")))
+    group = re.sub(r"^apple\s+", "", _norm(row.get("item_group_id")))
+    return (group, _norm(memory_of(row)), _norm(sim_of(row)),
+            _norm(row.get("color")))
 
 
 def canonical_id(row: dict) -> str:
@@ -102,8 +131,11 @@ def _price(row: dict) -> int:
 def _explain(rows_all: list, needle: str) -> int:
     """Сырые строки по куску названия — чтобы видеть, а не догадываться."""
     needle = needle.casefold()
+    # Ищем и по id: память и SIM живут только там, и искать «2tb» или
+    # «nanoesim» по названию бесполезно.
     found = [(n, r) for n, r in rows_all
-             if needle in f"{r.get('item_group_id','')} {r.get('title','')}".casefold()]
+             if needle in f"{r.get('item_group_id','')} {r.get('title','')} "
+                          f"{r.get('id','')}".casefold()]
 
     if not found:
         print(f"Ничего не нашлось по «{needle}».")
@@ -119,8 +151,9 @@ def _explain(rows_all: list, needle: str) -> int:
         if not same:
             print(f"   id по схеме   {canonical_id(r)}")
         print(f"   группа        {r.get('item_group_id','')!r}")
-        print(f"   память {r.get('memory','')!r}   SIM {r.get('sim','')!r}   "
-              f"цвет {r.get('color','')!r}   регион {r.get('region','')!r}")
+        print(f"   столбцы:  память {r.get('memory','')!r}   SIM {r.get('sim','')!r}")
+        print(f"   в работу: память {memory_of(r)!r}   SIM {sim_of(r)!r}   "
+              f"цвет {r.get('color','')!r}")
         print(f"   цена {r.get('price','')}   закупка {r.get('purchase_price','') or '—'}"
               f"   наличие {r.get('availability','')}")
         print(f"   ключ товара   {product_key(r)}")
@@ -238,8 +271,8 @@ def main() -> int:
     print("=" * 76)
     print(f"  Пометить 'out of stock': {len(retire)} строк")
     print("=" * 76)
-    print(f"\n  {'строка':>7}  {'товар':<28}{'память':>8}{'цвет':>11}"
-          f"{'гасим':>9}{'остаётся':>10}  почему")
+    print(f"\n  {'строка':>7}  {'товар':<24}{'память':>7}{'SIM':>13}"
+          f"{'цвет':>11}{'гасим':>9}{'остаётся':>10}  почему")
 
     kept_price = {}
     for key, rows in groups.items():
@@ -253,7 +286,7 @@ def main() -> int:
     for n, row in sorted(retire):
         key = product_key(row)
         name = (row.get("item_group_id") or "?").replace("Apple ", "")
-        print(f"  {n:>7}  {name[:27]:<28}{row.get('memory', ''):>8}"
+        print(f"  {n:>7}  {name[:23]:<24}{memory_of(row):>7}{sim_of(row)[:12]:>13}"
               f"{str(row.get('color', ''))[:10]:>11}"
               f"{_price(row):>9}{kept_price.get(key, 0):>10}  "
               f"у неё: {why[liveness(row)]}")
@@ -262,6 +295,19 @@ def main() -> int:
         print("\n🔍 Это ПРЕДПРОСМОТР — в таблицу ничего не записано.")
         print("   Записать:  python run_dedup.py --apply")
         return 0
+
+    # Предохранитель. Один раз ключ товара уже оказался слишком грубым —
+    # столбцы memory и sim в таблице пустые, и весь модельный ряд слипся
+    # в одну позицию. С таким ключом чистка погасила бы почти весь прайс,
+    # а предпросмотр на четыреста строк глазами не проверяется.
+    share = len(retire) / in_stock if in_stock else 0
+    if share > _SANITY_SHARE and "--force" not in sys.argv:
+        print(f"\n🛑 Под нож идёт {share:.0%} наличия ({len(retire)} из {in_stock}).")
+        print("   Столько двойников сразу не бывает — скорее всего ключ")
+        print("   товара склеил разные позиции. Проверь любую пару:")
+        print("     python run_dedup.py --explain '<название>'")
+        print("   Если всё же так и надо — добавь --force.")
+        return 1
 
     print("\n⏳ Записываем...")
     ws.batch_update(
