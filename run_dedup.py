@@ -95,11 +95,18 @@ def product_key(row: dict) -> tuple:
 
 
 def canonical_id(row: dict) -> str:
-    """Какой id построил бы по этой строке сегодняшний парсер."""
+    """
+    Какой id построил бы по этой строке сегодняшний парсер.
+
+    Память и SIM берём те же, что и для ключа, — из id, а не из пустых
+    столбцов. Иначе у живой строки `...-256GB-ESIM-BLUE` «правильным»
+    считался бы `...-BLUE`, она не совпадала бы сама с собой, и признак
+    «синхронизация её находит» не срабатывал бы ни разу.
+    """
     return _make_id(
         str(row.get("item_group_id", "")),
-        str(row.get("memory", "")),
-        str(row.get("sim", "")),
+        memory_of(row),
+        sim_of(row),
         str(row.get("color", "")),
     )
 
@@ -230,8 +237,14 @@ def main() -> int:
             continue
 
         # Оставляем одну строку с наибольшим признаком жизни, остальные гасим.
+        #
+        # При равенстве держим НИЖНЮЮ. Синхронизация строит карту «id → номер
+        # строки» прямым проходом сверху вниз, и при одинаковых id в ней
+        # остаётся последний. То есть из двух строк с одним id обновляется
+        # нижняя, а верхняя заморожена. Погасив нижнюю, мы погасили бы ровно
+        # ту, которую бот тут же вернёт в наличие следующим прайсом.
         kept = False
-        for n, r in sorted(rows, key=lambda p: (-liveness(p[1]), p[0])):
+        for n, r in sorted(rows, key=lambda p: (-liveness(p[1]), -p[0])):
             if not kept and liveness(r) == best:
                 kept = True
                 continue
@@ -274,22 +287,26 @@ def main() -> int:
     print(f"\n  {'строка':>7}  {'товар':<24}{'память':>7}{'SIM':>13}"
           f"{'цвет':>11}{'гасим':>9}{'остаётся':>10}  почему")
 
-    kept_price = {}
+    kept = {}
     for key, rows in groups.items():
         best = max(liveness(r) for _, r in rows)
-        for n, r in sorted(rows, key=lambda p: (-liveness(p[1]), p[0])):
+        for n, r in sorted(rows, key=lambda p: (-liveness(p[1]), -p[0])):
             if liveness(r) == best:
-                kept_price[key] = _price(r)
+                kept[key] = (_price(r), str(r.get("id", "")).strip().upper())
                 break
 
-    why = {2: "id совпал", 1: "есть закупка", 0: "—"}
+    why = {2: "id совпал", 1: "есть закупка", 0: "старая схема id"}
     for n, row in sorted(retire):
         key = product_key(row)
+        kept_price, kept_id = kept.get(key, (0, ""))
+        if str(row.get("id", "")).strip().upper() == kept_id:
+            reason = "тот же id, бот правит нижнюю"
+        else:
+            reason = why[liveness(row)]
         name = (row.get("item_group_id") or "?").replace("Apple ", "")
         print(f"  {n:>7}  {name[:23]:<24}{memory_of(row):>7}{sim_of(row)[:12]:>13}"
               f"{str(row.get('color', ''))[:10]:>11}"
-              f"{_price(row):>9}{kept_price.get(key, 0):>10}  "
-              f"у неё: {why[liveness(row)]}")
+              f"{_price(row):>9}{kept_price:>10}  {reason}")
 
     if not apply:
         print("\n🔍 Это ПРЕДПРОСМОТР — в таблицу ничего не записано.")
