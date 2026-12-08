@@ -252,6 +252,25 @@ def _infer_memory_from_id(item_id: str) -> str:
     return "-"
 
 
+# Китайская версия приходит от поставщика без типа SIM: он зашит в цвет —
+# «Silver Dual sim 🇨🇳», «Orange Dual sim». В канале такие позиции собирались
+# в безымянный раздел внизу блока, а цвет выглядел как «Silver Dual sim 🇨🇳».
+#
+# Разбираем обратно здесь, при подготовке каталога, а НЕ в парсере: цвет и
+# SIM входят в _make_id, и правка в парсере завела бы каждой китайской
+# позиции второй id — ровно те двойники, которые мы разгребаем.
+_DUAL_SIM_RE = re.compile(r"\bdual\s*sim\b", re.IGNORECASE)
+_FLAG_RE = re.compile(r"[\U0001F1E6-\U0001F1FF]{2}")
+
+
+def _split_dual_sim(color: str) -> tuple[str, bool]:
+    """«Silver Dual sim 🇨🇳» → («Silver», True)."""
+    if not _DUAL_SIM_RE.search(color):
+        return color, False
+    cleaned = _FLAG_RE.sub("", _DUAL_SIM_RE.sub(" ", color))
+    return re.sub(r"\s+", " ", cleaned).strip(" ,-") or "-", True
+
+
 def _catalog_items_for_publish() -> list[dict]:
     """
     Full current in-stock catalog, mapped for publish_price().
@@ -275,6 +294,13 @@ def _catalog_items_for_publish() -> list[dict]:
         # блоком «iPhone eSim» — товаром, которого не существует.
         if _JUNK_GROUP_RE.match(item["item_group_id"]):
             continue
+
+        # Две физические SIM — китайская версия. Делаем это до разбора id:
+        # в id такой строки типа SIM нет вообще, он есть только в цвете.
+        color, dual = _split_dual_sim(str(item.get("color", "")))
+        if dual:
+            item["color"] = color
+            item["sim"] = "Nano + Nano"
 
         # Backfill SIM from ID for old rows with empty sim field
         sim = str(item.get("sim", "")).strip()

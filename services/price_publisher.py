@@ -275,7 +275,9 @@ _SIM_LABELS: Dict[str, str] = {
     "esim":      "eSIM",
     "esim+esim": "eSIM + eSIM",   # iPhone Duo — физической SIM нет
     "nano+esim": "Nano + eSIM",
-    "nano+nano": "Nano + Nano",
+    # Две физические SIM — так продаётся только китайская версия.
+    # Покупателю важно именно это, а не то, что слотов два.
+    "nano+nano": "Dual SIM",
     "nanoesim":  "Nano + eSIM",
     "wifi":      "WiFi",
     "lte":       "LTE",
@@ -305,7 +307,11 @@ def _fmt_sim_marked(sim: str) -> str:
     if not label or label == "-":
         return ""
     s = label.lower()
-    if "nano" in s or "dual" in s or "lte" in s:
+    # Китайская версия — до общей проверки на физическую SIM: флаг страны
+    # говорит покупателю больше, чем скрепка.
+    if "dual" in s or "nano + nano" in s:
+        return f"🇨🇳 {label}"
+    if "nano" in s or "lte" in s:
         return f"📎 {label}"
     if "esim" in s:
         return f"☁️ {label}"
@@ -315,15 +321,27 @@ def _fmt_sim_marked(sim: str) -> str:
 
 
 def _sim_order(sim: str) -> int:
-    """Sort key within a group: pure eSIM first (cheaper), physical SIM second."""
+    """
+    Порядок разделов внутри блока модели.
+
+    Снизу вверх по редкости: сначала чистый eSIM (он же дешевле), потом
+    Nano + eSIM, потом китайский Dual SIM. У последнего своя ступень, а не
+    общая с Nano + eSIM: при равном ключе порядок разделов зависел бы от
+    того, в каком порядке пришли строки, и отпечаток поста менялся бы
+    сам по себе — то есть пост правился бы на пустом месте.
+    """
     s = sim.lower().replace(" ", "")
     if not s or s == "-":
-        return 3
+        return 4
     if "esim" in s and "nano" not in s:
-        return 0   # pure eSIM
+        return 0   # чистый eSIM
+    # Две физические SIM: «Nano + Nano», «Dual SIM». Сравнивать с «nanonano»
+    # нельзя — убраны только пробелы, плюс остаётся.
+    if "dual" in s or ("nano" in s and "esim" not in s):
+        return 2   # китайская версия
     if "wifi" in s:
-        return 2   # WiFi (iPad) — after physical SIM
-    return 1       # Nano+eSIM, Nano+Nano, Dual SIM, LTE
+        return 3   # WiFi (iPad) — после версий с SIM
+    return 1       # Nano + eSIM, LTE
 
 
 def _fmt_region(region: str) -> str:
