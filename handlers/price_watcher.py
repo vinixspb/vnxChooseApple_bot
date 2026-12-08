@@ -321,6 +321,21 @@ async def _publish_pending(bot: Bot, manual: bool = False) -> None:
     if not manual and not store.CATALOG_DIRTY:
         return
 
+    # Ручную публикацию жмут после правки таблицы — руками или служебным
+    # скриптом вроде run_dedup.py. Каталог в памяти об этих правках не знает:
+    # он перечитывается только при старте и после прайса от поставщика.
+    # Без этого «Опубликовать сейчас» честно печатало «изменено 0 постов»,
+    # хотя в таблице уже было погашено шесть десятков строк.
+    if manual:
+        fresh = get_data_from_sheet()
+        if fresh:
+            store.CATALOG = fresh
+            logger.info(f"price_watcher: каталог перечитан, строк {len(fresh)}")
+        else:
+            # Пустой ответ — это недоступные Sheets, а не пустая таблица.
+            # Затереть им каталог значило бы снести прайс в канале.
+            logger.warning("price_watcher: каталог не перечитан, публикуем из памяти")
+
     items = _catalog_items_for_publish()
     store.CATALOG_DIRTY = False
 
